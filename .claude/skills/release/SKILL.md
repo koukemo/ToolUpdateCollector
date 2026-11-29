@@ -1,6 +1,6 @@
 ---
 name: release
-description: tuc（このリポジトリ）の変更をコミットしてPRを作り、rebase mergeでmainに取り込み、バージョンタグを打ってGitHub Releaseに.deb・Windows版zip/MSI・macOS版を配置する。ユーザーが /release を実行したとき、または「リリースして」「PR作ってマージしてリリース」と頼んだときに使う。引数はバージョン指定（patch / minor / major / X.Y.Z）、省略時は patch。
+description: tuc（このリポジトリ）の変更をコミットしてPRを作り、rebase mergeでmainに取り込み、バージョンタグを打ってGitHub Releaseに.deb・Windows版zip/MSI・macOS版tar.gz/pkgを配置する。ユーザーが /release を実行したとき、または「リリースして」「PR作ってマージしてリリース」と頼んだときに使う。引数はバージョン指定（patch / minor / major / X.Y.Z）、省略時は patch。
 ---
 
 # /release（tuc 用）
@@ -17,9 +17,11 @@ description: tuc（このリポジトリ）の変更をコミットしてPRを�
 - `tuc_<ver>_macos_aarch64.tar.gz` と `tuc_<ver>_macos_x86_64.tar.gz` を Release に添付する。`tuc update` がこの名前を探すので形式を維持する。
 - tar.gz には `tuc`、README、LICENSE、THIRD_PARTY_LICENSES.txt を含める。Developer ID 署名・公証は未対応。
 - macOS ローカルでは `cargo fmt --check` / `cargo clippy --release --all-targets -- -D warnings` / `cargo test` / `cargo build --release` / ライセンス再生成を行う。`cargo deb` は Linux でのみ実行する。
-- PR 本文・最終確認では既存の Linux / Windows 成果物に加え、Mac 向け2点も確認する。
+- `macos-pkg` ジョブが2つの tar.gz のバイナリを lipo でまとめ、`macos/build-pkg.sh` で `tuc_<ver>_macos_universal.pkg`（`/usr/local/bin/tuc`、パッケージ ID `io.github.koukemo.tuc`）を作り、runner で試しにインストールしてから Release に添付する。.pkg 版の `tuc update` はこの名前を探すので形式を維持する。.pkg も署名・公証は未対応。
+- macOS ローカルでは、`macos/build-pkg.sh <ver> target/release/tuc <scratchpad>/out/x.pkg` で .pkg が作れることも確認してよい（`sudo installer` で実際に入れるのは、ユーザーに確認してから）。
+- PR 本文・最終確認では既存の Linux / Windows 成果物に加え、Mac 向け3点（tar.gz 2点と .pkg）も確認する。
 
-commit → PR → rebase merge → タグ → GitHub Actions で `.deb`・Windows 版 zip / MSI・macOS 版をビルド → Release に添付、までを行う。
+commit → PR → rebase merge → タグ → GitHub Actions で `.deb`・Windows 版 zip / MSI・macOS 版 tar.gz / pkg をビルド → Release に添付、までを行う。
 /release の実行そのものが、コミット・push・PR作成・マージ・タグ作成の許可になる。ただし「止まる」と書いた条件に当たったら、ユーザーに確認してから進める。
 
 前提:

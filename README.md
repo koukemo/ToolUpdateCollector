@@ -15,7 +15,21 @@ sudo apt install ./tuc_<version>-1_arm64.deb   # Raspberry Pi などの arm64（
 
 ### macOS（Apple Silicon / Intel）
 
-Apple Silicon は `tuc_<version>_macos_aarch64.tar.gz`、Intel は `tuc_<version>_macos_x86_64.tar.gz` を取得する。
+**.pkg（おすすめ）**: `tuc_<version>_macos_universal.pkg` を開いてインストールする（Apple Silicon / Intel 共通）。`/usr/local/bin/tuc` に入るので、PATH の設定は不要（管理者のパスワードが必要）。
+
+```sh
+sudo installer -pkg tuc_<version>_macos_universal.pkg -target /   # ターミナルから入れる場合
+tuc --version
+```
+
+`tuc update` は .pkg 版を検出し、新しい .pkg を `sudo installer` で入れ直す。アンインストール:
+
+```sh
+sudo rm /usr/local/bin/tuc && sudo rm -r /usr/local/share/doc/tuc
+sudo pkgutil --forget io.github.koukemo.tuc
+```
+
+**tar.gz（管理者権限なし）**: Apple Silicon は `tuc_<version>_macos_aarch64.tar.gz`、Intel は `tuc_<version>_macos_x86_64.tar.gz` を取得する。
 
 ```sh
 tar -xzf tuc_<version>_macos_aarch64.tar.gz
@@ -26,8 +40,9 @@ tuc --version
 ```
 
 Intel の場合は展開するファイル名を置き換える。PATH の設定は `~/.zshrc` などにも追加する。
-Mac版は Developer ID 署名・公証を行っていない。macOS が起動をブロックした場合は、取得元を確認して「システム設定 → プライバシーとセキュリティ」から許可する。
 `tuc update` で実行ファイルを更新できる。書き込み権限のあるフォルダにインストールする。
+
+Mac版（.pkg / tar.gz とも）は Developer ID 署名・公証を行っていない。macOS がブロックした場合は、取得元を確認して「システム設定 → プライバシーとセキュリティ」の「このまま開く」から許可する。
 
 ### Windows
 
@@ -112,13 +127,13 @@ Windows 版では「root権限が必要」が **管理者権限が必要** に�
 
 ## リリース
 
-`v*` タグをpushすると、GitHub Actionsが `.deb`（Linux）、`tuc_<version>_windows_x86_64.zip` / `.msi`（Windows）、`tuc_<version>_macos_<arch>.tar.gz`（macOS: `aarch64` / `x86_64`）をビルドしてReleaseに添付する。
+`v*` タグをpushすると、GitHub Actionsが `.deb`（Linux）、`tuc_<version>_windows_x86_64.zip` / `.msi`（Windows）、`tuc_<version>_macos_<arch>.tar.gz`（macOS: `aarch64` / `x86_64`）と `tuc_<version>_macos_universal.pkg`をビルドしてReleaseに添付する。
 
 ## ライセンス
 
 [MIT License](LICENSE)
 
-依存しているクレートのライセンスは [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) にまとめ、`.deb`（`/usr/share/doc/tuc/`）、Windows 版の zip、macOS 版の tar.gz にも同梱している。依存を変えたら、次のコマンドで作り直す:
+依存しているクレートのライセンスは [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) にまとめ、`.deb`（`/usr/share/doc/tuc/`）、Windows 版の zip、macOS 版の tar.gz / .pkg（`/usr/local/share/doc/tuc/`）にも同梱している。依存を変えたら、次のコマンドで作り直す:
 
 ```sh
 cargo install cargo-about --locked --features cli

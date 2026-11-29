@@ -103,6 +103,43 @@ jobs:
           name: macos-${{ matrix.arch }}
           path: dist/*.tar.gz
 
+  # Apple Silicon / Intel のバイナリを lipo でまとめ、universal の .pkg を作る
+  # tuc update（.pkg 版）は tuc_<ver>_macos_universal.pkg を探すので、この名前を崩さない
+  macos-pkg:
+    if: github.event_name == 'push'
+    needs: [macos]
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: macos-*
+          path: dist
+          merge-multiple: true
+      - name: Build universal .pkg
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          ver="${TAG#v}"
+          for arch in aarch64 x86_64; do
+            mkdir -p "work/$arch"
+            tar -xzf "dist/tuc_${ver}_macos_${arch}.tar.gz" -C "work/$arch"
+          done
+          lipo -create -output work/tuc work/aarch64/tuc work/x86_64/tuc
+          lipo -info work/tuc
+          macos/build-pkg.sh "$ver" work/tuc "out/tuc_${ver}_macos_universal.pkg"
+      - name: Test install
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          sudo installer -pkg "out/tuc_${TAG#v}_macos_universal.pkg" -target /
+          pkgutil --pkg-info io.github.koukemo.tuc
+          /usr/local/bin/tuc --version | grep -Fx "tuc ${TAG#v}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-pkg
+          path: out/*.pkg
+
   msi:
     runs-on: windows-latest
     env:
@@ -155,7 +192,7 @@ jobs:
 
   release:
     if: github.event_name == 'push'
-    needs: [deb, windows, macos, msi]
+    needs: [deb, windows, macos, macos-pkg, msi]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
