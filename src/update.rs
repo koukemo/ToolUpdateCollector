@@ -198,10 +198,36 @@ pub fn cleanup_old_exe() {
     }
 }
 
+/// .pkg が入れる場所とパッケージ ID（macos/build-pkg.sh と合わせる）
+#[cfg(target_os = "macos")]
+const MACOS_PKG_ID: &str = "io.github.koukemo.tuc";
+#[cfg(target_os = "macos")]
+const MACOS_PKG_EXE: &str = "/usr/local/bin/tuc";
+
+/// .pkg でインストールしたもの（/usr/local/bin/tuc かつ pkgutil に登録あり）か
+#[cfg(target_os = "macos")]
+fn installed_by_pkg(current: &std::path::Path) -> bool {
+    let current = std::fs::canonicalize(current).unwrap_or_else(|_| current.to_path_buf());
+    current == std::path::Path::new(MACOS_PKG_EXE)
+        && std::process::Command::new("/usr/sbin/pkgutil")
+            .args(["--pkg-info", MACOS_PKG_ID])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+}
+
+/// macOS の成果物名: tuc_<ver>_macos_universal.pkg（.pkg 版）/ tuc_<ver>_macos_<arch>.tar.gz
 #[cfg(target_os = "macos")]
 fn install(release: &Release) -> Result<()> {
     use std::process::Command;
-    let suffix = format!("_macos_{}.tar.gz", std::env::consts::ARCH);
+    let current = std::env::current_exe()?;
+    let by_pkg = installed_by_pkg(&current);
+    let suffix = if by_pkg {
+        "_macos_universal.pkg".to_string()
+    } else {
+        format!("_macos_{}.tar.gz", std::env::consts::ARCH)
+    };
     let asset = release
         .assets
         .iter()
@@ -215,24 +241,47 @@ fn install(release: &Release) -> Result<()> {
     }
     let dir = std::path::PathBuf::from(String::from_utf8(output.stdout)?.trim());
     let result = (|| -> Result<()> {
-        let archive = dir.join("update.tar.gz");
+        let download = dir.join(if by_pkg {
+            "update.pkg"
+        } else {
+            "update.tar.gz"
+        });
         println!("ダウンロード中: {}", asset.name);
         let resp = ureq::get(&asset.browser_download_url)
             .set("User-Agent", concat!("tuc/", env!("CARGO_PKG_VERSION")))
             .call()?;
-        let mut file = std::fs::File::create(&archive)?;
+        let mut file = std::fs::File::create(&download)?;
         std::io::copy(&mut resp.into_reader(), &mut file)?;
         drop(file);
-        let status = Command::new("/usr/bin/tar")
-            .arg("-xzf")
-            .arg(&archive)
-            .arg("-C")
-            .arg(&dir)
-            .status()?;
-        if !status.success() {
-            bail!("{} を展開できません", asset.name);
+        if by_pkg {
+            println!("インストール中（管理者のパスワードを求められます）...");
+            let mut cmd = if crate::privilege::is_root() {
+                Command::new("/usr/sbin/installer")
+            } else {
+                let mut c = Command::new("sudo");
+                c.arg("/usr/sbin/installer");
+                c
+            };
+            let status = cmd
+                .arg("-pkg")
+                .arg(&download)
+                .args(["-target", "/"])
+                .status()?;
+            if !status.success() {
+                bail!("installer -pkg に失敗しました");
+            }
+        } else {
+            let status = Command::new("/usr/bin/tar")
+                .arg("-xzf")
+                .arg(&download)
+                .arg("-C")
+                .arg(&dir)
+                .status()?;
+            if !status.success() {
+                bail!("{} を展開できません", asset.name);
+            }
+            replace_macos_exe(&dir.join("tuc"), &current)?;
         }
-        replace_macos_exe(&dir.join("tuc"), &std::env::current_exe()?)?;
         println!("更新しました: {}", release.tag_name);
         Ok(())
     })();
