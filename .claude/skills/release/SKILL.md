@@ -11,6 +11,13 @@ description: tuc（このリポジトリ）の変更をコミットしてPRを�
 - 公開済みのリリースに MSI だけを足すときは `gh workflow run release.yml -f tag=vX.Y.Z`（タグのコードを、main の `wix/` でビルドする）。
 - 最終確認では MSI も添付されていることを確認する。
 
+## apt リポジトリ（GitHub Pages）
+
+- `release.yml` の `apt` ジョブが `.github/workflows/apt-repo.yml` を呼ぶ。Release の `.deb` から署名つきの apt リポジトリを作り（`.github/scripts/build-apt-repo.sh`）、`https://koukemo.github.io/ToolUpdateCollector` に公開する。載せるのは最新の版だけ。
+- 署名鍵は Secrets の `APT_GPG_PRIVATE_KEY`（パスフレーズがあれば `APT_GPG_PASSPHRASE`）。鍵を作り直すと、利用者は鍵の取り直しが必要になるので、勝手に作り直さない。
+- 公開済みの版を載せ直すときは `gh workflow run apt-repo.yml -f tag=vX.Y.Z`（空欄なら最新のリリース）。
+- 最終確認では `curl -fsS https://koukemo.github.io/ToolUpdateCollector/dists/stable/main/binary-amd64/Packages | grep ^Version` が新しい版になっていることも確認する。
+
 ## macOS 版（v0.2.1 以降）
 
 - workflow は Apple Silicon（`macos-15` / `aarch64-apple-darwin`）と Intel（`macos-15-intel` / `x86_64-apple-darwin`）もテスト・ビルドする。
