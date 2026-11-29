@@ -167,3 +167,16 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
+
+  # Release の .deb を、署名つきの apt リポジトリとして GitHub Pages に公開する
+  apt:
+    if: github.event_name == 'push'
+    needs: release
+    uses: ./.github/workflows/apt-repo.yml
+    with:
+      tag: ${{ github.ref_name }}
+    secrets: inherit
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
