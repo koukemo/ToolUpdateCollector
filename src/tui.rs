@@ -7,7 +7,7 @@ use ratatui::{
     widgets::{Block, BorderType, Clear, List, ListItem, ListState, Paragraph},
     DefaultTerminal, Frame,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::{looks_like_sudo, Config, Entry, Runner};
@@ -81,12 +81,13 @@ impl Input {
 }
 
 /// WSLで実行 はWindows版にのみ存在する
-const FIELDS: usize = if cfg!(windows) { 7 } else { 5 };
+const FIELDS: usize = if cfg!(windows) { 8 } else { 6 };
 
 struct Form {
     index: Option<usize>,
     name: Input,
     command: Input,
+    cwd: Input,
     interactive: bool,
     run_last: bool,
     requires_root: bool,
@@ -103,6 +104,7 @@ impl Form {
             index: None,
             name: Input::default(),
             command: Input::default(),
+            cwd: Input::default(),
             interactive: false,
             run_last: false,
             requires_root: false,
@@ -118,6 +120,7 @@ impl Form {
             index: Some(i),
             name: Input::new(&e.name),
             command: Input::new(&e.command),
+            cwd: Input::new(&e.cwd.as_deref().unwrap_or(Path::new("")).to_string_lossy()),
             interactive: e.interactive,
             run_last: e.run_last,
             requires_root: e.requires_root,
@@ -132,19 +135,20 @@ impl Form {
         match self.field {
             0 => Some(&mut self.name),
             1 => Some(&mut self.command),
-            6 => Some(&mut self.wsl_shell),
+            2 => Some(&mut self.cwd),
+            7 => Some(&mut self.wsl_shell),
             _ => None,
         }
     }
     fn toggle(&mut self) {
         match self.field {
-            2 => self.interactive = !self.interactive,
-            3 => self.run_last = !self.run_last,
-            4 => {
+            3 => self.interactive = !self.interactive,
+            4 => self.run_last = !self.run_last,
+            5 => {
                 self.requires_root = !self.requires_root;
                 self.root_touched = true;
             }
-            5 => self.wsl = !self.wsl,
+            6 => self.wsl = !self.wsl,
             _ => {}
         }
     }
@@ -401,6 +405,7 @@ impl App<'_> {
             return false;
         }
         let mut e = Entry::new(form.name.text.trim(), form.command.text.trim());
+        e.cwd = (!form.cwd.text.is_empty()).then(|| PathBuf::from(&form.cwd.text));
         e.interactive = form.interactive;
         e.run_last = form.run_last;
         e.requires_root = form.requires_root;
@@ -570,6 +575,12 @@ impl App<'_> {
                         Style::new().fg(Color::Magenta),
                     ));
                 }
+                if let Some(dir) = &e.cwd {
+                    spans.push(Span::styled(
+                        format!("  [{}]", dir.display()),
+                        Style::new().fg(Color::Gray),
+                    ));
+                }
                 let item = ListItem::new(Line::from(spans));
                 if e.enabled {
                     item
@@ -663,14 +674,24 @@ fn draw_form(f: &mut Frame, form: &Form) {
         )
     };
 
-    let text_row = |i: usize, name: &str, input: &Input| {
-        Line::from(vec![
-            label(i, name),
-            Span::raw(input.text.clone()).underlined(),
-        ])
+    let mut text_row = |i: usize, row: Rect, name: &str, input: &Input| {
+        f.render_widget(
+            Line::from(vec![label(i, name), Span::raw(&input.text).underlined()]),
+            row,
+        );
+        if form.field == i && !row.is_empty() {
+            let label_width = 1 + name.width() as u16;
+            let x = row.x + label_width + input.width_before_cursor();
+            f.set_cursor_position(Position::new(x.min(row.right() - 1), row.y));
+        }
     };
-    f.render_widget(text_row(0, "名前    : ", &form.name), rows[0]);
-    f.render_widget(text_row(1, "コマンド: ", &form.command), rows[1]);
+    text_row(0, rows[0], "名前            ", &form.name);
+    text_row(1, rows[1], "コマンド        ", &form.command);
+    text_row(2, rows[2], "作業フォルダー  ", &form.cwd);
+
+    if cfg!(windows) {
+        text_row(7, rows[8], "WSLシェル      ", &form.wsl_shell);
+    }
 
     let check = |i: usize, name: &str, v: bool, note: &str| {
         Line::from(vec![
@@ -681,20 +702,20 @@ fn draw_form(f: &mut Frame, form: &Form) {
     };
     f.render_widget(
         check(
-            2,
+            3,
             "対話",
             form.interactive,
             "標準入力を受け付ける (確認プロンプト等)",
         ),
-        rows[3],
-    );
-    f.render_widget(
-        check(3, "最後に実行", form.run_last, "他のコマンドの後に実行"),
         rows[4],
     );
     f.render_widget(
+        check(4, "最後に実行", form.run_last, "他のコマンドの後に実行"),
+        rows[5],
+    );
+    f.render_widget(
         check(
-            4,
+            5,
             if cfg!(windows) {
                 "管理者権限が必要"
             } else {
@@ -707,29 +728,17 @@ fn draw_form(f: &mut Frame, form: &Form) {
                 "sudo を使うコマンド"
             },
         ),
-        rows[5],
+        rows[6],
     );
     if cfg!(windows) {
         f.render_widget(
-            check(5, "WSLで実行", form.wsl, "WSL のシェルで実行"),
-            rows[6],
+            check(6, "WSLで実行", form.wsl, "WSL のシェルで実行"),
+            rows[7],
         );
-        f.render_widget(text_row(6, "WSLシェル: ", &form.wsl_shell), rows[7]);
     }
 
     if let Some(err) = &form.error {
-        f.render_widget(Line::from(err.clone()).fg(Color::Red), rows[8]);
-    }
-
-    let input = match form.field {
-        0 => Some((&form.name, rows[0], "名前    : ")),
-        1 => Some((&form.command, rows[1], "コマンド: ")),
-        6 => Some((&form.wsl_shell, rows[7], "WSLシェル: ")),
-        _ => None,
-    };
-    if let Some((input, row, label)) = input {
-        let x = row.x + 1 + label.width() as u16 + input.width_before_cursor();
-        f.set_cursor_position(Position::new(x.min(row.right().saturating_sub(1)), row.y));
+        f.render_widget(Line::from(err.clone()).fg(Color::Red), rows[9]);
     }
 }
 

@@ -45,6 +45,9 @@ enum Cmd {
         command: String,
         #[arg(short, long, default_value = "")]
         name: String,
+        /// コマンドを実行する作業フォルダー
+        #[arg(long, value_name = "PATH")]
+        cwd: Option<PathBuf>,
         /// 対話モード (標準入力を受け付ける)
         #[arg(short, long)]
         interactive: bool,
@@ -138,6 +141,7 @@ fn real_main() -> Result<()> {
         Some(Cmd::Add {
             command,
             name,
+            cwd,
             interactive,
             last,
             root,
@@ -147,6 +151,7 @@ fn real_main() -> Result<()> {
             wsl_shell,
         }) => {
             let mut e = Entry::new(name, command);
+            e.cwd = cwd;
             e.interactive = interactive;
             e.run_last = last;
             e.requires_root |= root;
@@ -172,8 +177,13 @@ fn real_main() -> Result<()> {
 fn print_list(entries: &[Entry]) {
     for (i, e) in entries.iter().enumerate() {
         let on = if e.enabled { "x" } else { " " };
+        let cwd = e
+            .cwd
+            .as_ref()
+            .map(|path| format!("  [{}]", path.display()))
+            .unwrap_or_default();
         println!(
-            "{:>2}. [{on}] {:<16} {}  {}",
+            "{:>2}. [{on}] {:<16} {}  {}{cwd}",
             i + 1,
             e.name,
             e.command,

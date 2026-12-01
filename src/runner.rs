@@ -1,4 +1,7 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
+#[cfg(not(windows))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use crate::config::Entry;
@@ -57,14 +60,19 @@ pub fn run_all(entries: &[Entry]) -> Result<Vec<Outcome>> {
             e.name,
             e.command
         );
-        let mut cmd = build_command(e, root);
-        // 対話モード以外は標準入力を閉じ、入力待ちで止まらないようにする
-        cmd.stdin(if e.interactive || root {
-            Stdio::inherit()
-        } else {
-            Stdio::null()
+        if let Some(dir) = &e.cwd {
+            println!("作業フォルダー {}", dir.display());
+        }
+        let status = build_command(e, root).and_then(|mut cmd| {
+            // 対話モード以外は標準入力を閉じ、入力待ちで止まらないようにする
+            cmd.stdin(if e.interactive || root {
+                Stdio::inherit()
+            } else {
+                Stdio::null()
+            });
+            Ok(cmd.status()?)
         });
-        let outcome = match cmd.status() {
+        let outcome = match status {
             Ok(s) if s.success() => Outcome {
                 name: e.name.clone(),
                 success: true,
@@ -81,7 +89,7 @@ pub fn run_all(entries: &[Entry]) -> Result<Vec<Outcome>> {
             Err(err) => Outcome {
                 name: e.name.clone(),
                 success: false,
-                detail: format!("起動失敗: {err}"),
+                detail: format!("起動失敗: {err:#}"),
             },
         };
         results.push(outcome);
@@ -105,37 +113,99 @@ pub fn print_summary(results: &[Outcome]) {
 }
 
 #[cfg(windows)]
-fn build_command(e: &Entry, _root: bool) -> Command {
+fn build_command(e: &Entry, _root: bool) -> Result<Command> {
+    use std::path::{Component, Prefix};
+
     match e.runner {
         Runner::Wsl => {
             let mut c = Command::new("wsl.exe");
+            if let Some(dir) = &e.cwd {
+                c.arg("--cd").arg(dir);
+            }
             c.args([
                 "--exec",
                 e.wsl_shell.as_deref().unwrap_or("bash"),
                 "-lc",
                 &e.command,
             ]);
-            c
+            Ok(c)
         }
         Runner::Native => {
             let mut c = Command::new("cmd");
+            if let Some(dir) = absolute_cwd(e)? {
+                // cmd.exe は UNC を作業フォルダーにすると Windows ディレクトリへ移動する。
+                if let Some(Component::Prefix(prefix)) = dir.components().next() {
+                    if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) {
+                        anyhow::bail!("ネットワーク共有はドライブに割り当てて指定してください");
+                    }
+                }
+                c.arg("/D").current_dir(dir);
+            }
             c.args(["/C", &e.command]);
-            c
+            Ok(c)
         }
     }
 }
 
+fn absolute_cwd(e: &Entry) -> Result<Option<PathBuf>> {
+    e.cwd
+        .as_deref()
+        .map(|dir| std::path::absolute(dir).context("作業フォルダーの絶対パスを取得できません"))
+        .transpose()
+}
+
 #[cfg(not(windows))]
-fn build_command(e: &Entry, root: bool) -> Command {
+fn build_command(e: &Entry, root: bool) -> Result<Command> {
+    let cwd = absolute_cwd(e)?;
     if root && !e.requires_root {
         // sudo tuc 時、root不要のコマンド (brew 等) は元ユーザーのログイン環境で実行
         if let Some(user) = privilege::sudo_user() {
             let mut c = Command::new("sudo");
-            c.args(["-i", "-u", &user, "sh", "-c", &e.command]);
-            return c;
+            c.args(["-i", "-u", &user, "sh", "-c"]);
+            match cwd {
+                Some(dir) => c.arg(sudo_script_in_dir(&dir, &e.command)),
+                None => c.arg(&e.command),
+            };
+            return Ok(c);
         }
     }
-    let mut c = Command::new("sh");
+    let mut c = Command::new(if cwd.is_some() { "/bin/sh" } else { "sh" });
+    if let Some(dir) = cwd {
+        c.current_dir(dir);
+    }
     c.args(["-c", &e.command]);
-    c
+    Ok(c)
+}
+
+#[cfg(not(windows))]
+fn sudo_script_in_dir(dir: &Path, command: &str) -> String {
+    // sudo -i は引数をログインシェルで再解釈する。八進数で渡して sh の中で復元する。
+    // 末尾の /. はコマンド置換がパス末尾の改行を落とさないために付ける。
+    let path = shell_octal(dir.as_os_str().as_encoded_bytes());
+    let command = shell_octal(command.as_bytes());
+    format!(
+        "cd -P \"`printf '%b' '{path}/.'`\" || exit 1; exec /bin/sh -c \"`printf '%b' '{command}'`\""
+    )
+}
+
+#[cfg(not(windows))]
+fn shell_octal(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("\\0{byte:03o}")).collect()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sudo_script_changes_directory_before_expanding_shell_variables() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let script = sudo_script_in_dir(&dir, r#"printf '%s' "$PWD""#);
+        let output = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, dir.as_os_str().as_encoded_bytes());
+    }
 }

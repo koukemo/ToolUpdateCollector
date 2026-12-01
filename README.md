@@ -65,6 +65,7 @@ tuc run          # TUIを開かずに実行
 tuc --all        # 既定と全プロファイルをTUIを開かずに実行 (tuc run --all と同じ)
 tuc list         # 一覧表示
 tuc add "brew update && brew upgrade" -n brew
+tuc add "npm update" -n npm --cwd "/path/to/my project"
 tuc update       # 最新版に更新 (--check で確認のみ)
 tuc config-path  # 設定ファイルの場所
 tuc --config <path> ...  # 設定ファイルを指定 (環境変数 TUC_CONFIG でも可)
@@ -87,6 +88,8 @@ tuc --config <path> ...  # 設定ファイルを指定 (環境変数 TUC_CONFIG 
 
 ### コマンドごとのオプション
 
+- **作業フォルダー**は TUI の追加・編集画面か `tuc add --cwd <path>` で指定できます。設定ファイルではコマンドごとの `cwd` に保存され、すべてのプロファイルで設定できます。空欄なら実行先は従来どおりです。
+- 通常実行で相対パスを指定すると、`tuc` を起動したフォルダーが基準になります。Windows のネットワーク共有はドライブに割り当てて指定してください。WSL では `/home/user/project` のような WSL 内の絶対パスを指定できます。
 - **対話**: 標準入力をつなぐ。オフのときは標準入力を閉じるので、入力待ちで止まらない
 - **最後に実行**: 他のコマンドがすべて終わった後に実行
 - **root権限が必要**: `sudo` を含むと自動でオンになる。通常起動のときは、最初に `sudo -v` でまとめて認証する
