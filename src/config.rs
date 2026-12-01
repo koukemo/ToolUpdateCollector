@@ -20,6 +20,8 @@ pub enum Runner {
 pub struct Entry {
     pub name: String,
     pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// 対話モード: 標準入力をつなぎ、ユーザーの入力を受け付ける
@@ -57,6 +59,7 @@ impl Entry {
             requires_root: looks_like_sudo(&command),
             name,
             command,
+            cwd: None,
             enabled: true,
             interactive: false,
             run_last: false,

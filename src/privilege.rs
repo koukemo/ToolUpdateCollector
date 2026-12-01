@@ -142,6 +142,7 @@ mod win {
         let exe = std::env::current_exe()?;
         let params = args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" ");
         let (verb, file, params) = (wide("runas"), wide(&exe), wide(params));
+        let directory = wide(std::env::current_dir()?);
         unsafe {
             let mut info: SHELLEXECUTEINFOW = std::mem::zeroed();
             info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -149,6 +150,7 @@ mod win {
             info.lpVerb = verb.as_ptr();
             info.lpFile = file.as_ptr();
             info.lpParameters = params.as_ptr();
+            info.lpDirectory = directory.as_ptr();
             info.nShow = SW_SHOWNORMAL;
             if ShellExecuteExW(&mut info) == 0 {
                 let err = GetLastError();
