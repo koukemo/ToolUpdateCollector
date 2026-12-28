@@ -22,6 +22,9 @@ pub struct Entry {
     pub command: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
+    /// 実行先の SSH ホスト (省略時は手元で実行)。cwd は接続先のパスになる
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// 対話モード: 標準入力をつなぎ、ユーザーの入力を受け付ける
@@ -60,6 +63,7 @@ impl Entry {
             name,
             command,
             cwd: None,
+            ssh: None,
             enabled: true,
             interactive: false,
             run_last: false,
@@ -68,19 +72,25 @@ impl Entry {
         }
     }
 
-    pub fn tags(&self) -> Vec<&'static str> {
+    pub fn tags(&self) -> Vec<String> {
         let mut t = Vec::new();
         if self.interactive {
-            t.push("対話");
+            t.push("対話".into());
         }
         if self.run_last {
-            t.push("最後");
+            t.push("最後".into());
         }
         if self.requires_root {
-            t.push(privilege::ROOT_LABEL);
+            t.push(if self.ssh.is_some() {
+                "root".into()
+            } else {
+                privilege::ROOT_LABEL.into()
+            });
         }
-        if cfg!(windows) && self.runner == Runner::Wsl {
-            t.push("WSL");
+        if let Some(host) = &self.ssh {
+            t.push(format!("SSH:{host}"));
+        } else if cfg!(windows) && self.runner == Runner::Wsl {
+            t.push("WSL".into());
         }
         t
     }

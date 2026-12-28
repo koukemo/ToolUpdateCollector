@@ -1,14 +1,70 @@
+use crate::config::Entry;
 use crate::{Cli, Cmd};
 use anyhow::{ensure, Context, Result};
 use std::io::{self, IsTerminal};
 use std::path::Path;
 use std::process::Command;
 
-pub fn run(host: &str, cli: &Cli) -> Result<()> {
+pub fn validate_host(host: &str) -> Result<()> {
     ensure!(
         !host.is_empty() && !host.starts_with('-') && !host.chars().any(char::is_whitespace),
         "SSH 接続先にはホスト名、別名、または user@host を指定してください"
     );
+    Ok(())
+}
+
+/// 接続先で登録コマンドを実行するスクリプト ($1: 作業フォルダー、$2: コマンド)。
+/// brew などに PATH が通るよう、接続先のログインシェルで実行する。
+const ENTRY_SCRIPT: &str = r#"case "$1" in
+"") ;;
+"~") cd ;;
+"~/"*) cd -- "$HOME/${1#"~/"}" ;;
+*) cd -- "$1" ;;
+esac || exit 1
+exec "${SHELL:-/bin/sh}" -lc "$2""#;
+
+/// 登録コマンドが端末からの入力を必要とするか (接続先の sudo のパスワード入力を含む)
+pub fn needs_input(e: &Entry) -> bool {
+    e.interactive || e.requires_root
+}
+
+/// 登録コマンドを SSH 接続先で実行する。接続先に tuc は不要。
+pub fn entry_command(host: &str, e: &Entry) -> Result<Command> {
+    validate_host(host)?;
+    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    let tty = if needs_input(e) && terminal {
+        "-t"
+    } else {
+        "-T"
+    };
+    let mut c = ssh_client();
+    c.args([tty, "--", host]).arg(entry_script(e)?);
+    Ok(c)
+}
+
+/// sudo tuc で起動されたときも、元ユーザーの鍵と ~/.ssh/config を使う
+fn ssh_client() -> Command {
+    #[cfg(unix)]
+    if let Some(user) = crate::privilege::sudo_user() {
+        let mut c = Command::new("sudo");
+        c.args(["-H", "-u", &user, "ssh"]);
+        return c;
+    }
+    Command::new("ssh")
+}
+
+fn entry_script(e: &Entry) -> Result<String> {
+    let cwd = e.cwd.as_deref().map(path_arg).transpose()?.unwrap_or("");
+    Ok(format!(
+        "exec /bin/sh -c {} tuc {} {}",
+        quote(ENTRY_SCRIPT),
+        quote(cwd),
+        quote(&e.command)
+    ))
+}
+
+pub fn run(host: &str, cli: &Cli) -> Result<()> {
+    validate_host(host)?;
     let interactive = matches!(cli.cmd, None | Some(Cmd::Run { .. }));
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
     ensure!(
@@ -71,6 +127,7 @@ fn remote_command(cli: &Cli) -> Result<String> {
             command,
             name,
             cwd,
+            on,
             interactive,
             last,
             root,
@@ -85,6 +142,9 @@ fn remote_command(cli: &Cli) -> Result<String> {
             }
             if let Some(path) = cwd {
                 args.push(format!("--cwd={}", quote(path_arg(path)?)));
+            }
+            if let Some(host) = on {
+                args.push(format!("--on={}", quote(host)));
             }
             if *interactive {
                 args.push("--interactive".into());
@@ -113,6 +173,42 @@ fn remote_command(cli: &Cli) -> Result<String> {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    fn run_entry(command: &str, cwd: &str) -> std::process::Output {
+        let mut e = Entry::new("", command);
+        e.cwd = Some(cwd.into());
+        Command::new("sh")
+            .args(["-c", &entry_script(&e).unwrap()])
+            .env("SHELL", "/bin/sh")
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn entry_runs_in_the_remote_directory_with_quotes_preserved() {
+        let home = dirs::home_dir().unwrap().canonicalize().unwrap();
+        let output = run_entry(r#"cd -P . && printf '%s|%s' "it's" "$PWD""#, "~/.");
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("it's|{}", home.display())
+        );
+    }
+
+    #[test]
+    fn entry_does_not_run_when_the_remote_directory_is_missing() {
+        let output = run_entry("printf ran", "~/.tuc-missing-directory");
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+    }
+
+    #[test]
+    fn rejects_hosts_that_ssh_would_misread() {
+        assert!(validate_host("user@host").is_ok());
+        for host in ["", "-oProxyCommand=x", "host command"] {
+            assert!(validate_host(host).is_err());
+        }
+    }
 
     #[test]
     fn shell_preserves_remote_arguments_without_expansion() {
