@@ -1,4 +1,4 @@
 interface:
   display_name: "tuc リリース"
-  short_description: "tuc の変更を PR で取り込み、実行 OS 向けパッケージを作成"
-  default_prompt: "$release で今回の変更をコミットし、PR を rebase merge して、この OS 向けのパッケージを作成してください。"
+  short_description: "tuc の変更を PR で取り込み、パッケージを作成して GitHub Release に公開"
+  default_prompt: "$release で今回の変更を rebase merge し、実行 OS 向けのパッケージを作成して、新しいバージョンを GitHub Release に公開してください。"
