@@ -40,7 +40,7 @@ description: ToolUpdateCollector（tuc）の変更をコミットし、GitHub PR
 
 ```sh
 lipo -create -output target/tuc-universal target/aarch64-apple-darwin/release/tuc target/x86_64-apple-darwin/release/tuc
-lipo -verify_arch arm64 x86_64 target/tuc-universal
+lipo target/tuc-universal -verify_arch arm64 x86_64
 macos/build-pkg.sh <ver> target/tuc-universal <出力先>/tuc_<ver>_macos_universal.pkg
 pkgutil --payload-files <出力先>/tuc_<ver>_macos_universal.pkg
 ```
