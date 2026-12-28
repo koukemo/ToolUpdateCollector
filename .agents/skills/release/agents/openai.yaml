@@ -1,0 +1,4 @@
+interface:
+  display_name: "tuc リリース"
+  short_description: "tuc の変更を PR で取り込み、実行 OS 向けパッケージを作成"
+  default_prompt: "$release で今回の変更をコミットし、PR を rebase merge して、この OS 向けのパッケージを作成してください。"
