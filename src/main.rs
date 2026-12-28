@@ -52,6 +52,9 @@ enum Cmd {
         /// コマンドを実行する作業フォルダー
         #[arg(long, value_name = "PATH")]
         cwd: Option<PathBuf>,
+        /// コマンドを実行する SSH 接続先 (手元に登録し、実行時に接続する。--cwd は接続先のパス)
+        #[arg(long, value_name = "HOST")]
+        on: Option<String>,
         /// 対話モード (標準入力を受け付ける)
         #[arg(short, long)]
         interactive: bool,
@@ -63,7 +66,7 @@ enum Cmd {
         root: bool,
         /// WSLで実行
         #[cfg(windows)]
-        #[arg(short, long)]
+        #[arg(short, long, conflicts_with = "on")]
         wsl: bool,
         /// WSL のシェル名または実行ファイルのパス (既定: bash)
         #[cfg(windows)]
@@ -149,6 +152,7 @@ fn real_main() -> Result<()> {
             command,
             name,
             cwd,
+            on,
             interactive,
             last,
             root,
@@ -157,7 +161,11 @@ fn real_main() -> Result<()> {
             #[cfg(windows)]
             wsl_shell,
         }) => {
+            if let Some(host) = &on {
+                ssh::validate_host(host)?;
+            }
             let mut e = Entry::new(name, command);
+            e.ssh = on;
             e.cwd = cwd;
             e.interactive = interactive;
             e.run_last = last;

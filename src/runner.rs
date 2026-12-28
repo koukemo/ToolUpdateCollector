@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use crate::config::Entry;
 #[cfg(windows)]
 use crate::config::Runner;
-use crate::privilege;
+use crate::{privilege, ssh};
 
 pub struct Outcome {
     pub name: String,
@@ -26,7 +26,7 @@ pub fn needs_elevation(entries: &[Entry]) -> bool {
     !privilege::is_root()
         && plan(entries)
             .iter()
-            .any(|e| e.requires_root && e.runner == Runner::Native)
+            .any(|e| e.requires_root && e.ssh.is_none() && e.runner == Runner::Native)
 }
 
 pub fn run_all(entries: &[Entry]) -> Result<Vec<Outcome>> {
@@ -42,7 +42,7 @@ pub fn run_all(entries: &[Entry]) -> Result<Vec<Outcome>> {
             "\x1b[1;33m* {}権限で実行中: 対話なしで全コマンドを実行します\x1b[0m",
             privilege::ROOT_LABEL
         );
-    } else if cfg!(unix) && plan.iter().any(|e| e.requires_root) {
+    } else if cfg!(unix) && plan.iter().any(|e| e.requires_root && e.ssh.is_none()) {
         // 先にsudoの認証を済ませ、途中でパスワード待ちにならないようにする
         println!("\x1b[1;33m* root権限が必要なコマンドがあります。sudo認証を行います\x1b[0m");
         let _ = Command::new("sudo").arg("-v").status();
@@ -58,12 +58,19 @@ pub fn run_all(entries: &[Entry]) -> Result<Vec<Outcome>> {
             e.name,
             e.command
         );
+        if let Some(host) = &e.ssh {
+            println!("SSH接続先 {host}");
+        }
         if let Some(dir) = &e.cwd {
             println!("作業フォルダー {}", dir.display());
         }
-        let status = build_command(e, root).and_then(|mut cmd| {
+        let (command, needs_input) = match &e.ssh {
+            Some(host) => (ssh::entry_command(host, e), ssh::needs_input(e)),
+            None => (build_command(e, root), e.interactive || root),
+        };
+        let status = command.and_then(|mut cmd| {
             // 対話モード以外は標準入力を閉じ、入力待ちで止まらないようにする
-            cmd.stdin(if e.interactive || root {
+            cmd.stdin(if needs_input {
                 Stdio::inherit()
             } else {
                 Stdio::null()
@@ -75,6 +82,12 @@ pub fn run_all(entries: &[Entry]) -> Result<Vec<Outcome>> {
                 name: e.name.clone(),
                 success: true,
                 detail: "OK".into(),
+            },
+            // 255 は ssh 自体のエラー (接続先のコマンドが返した可能性もある)
+            Ok(s) if e.ssh.is_some() && s.code() == Some(255) => Outcome {
+                name: e.name.clone(),
+                success: false,
+                detail: "終了コード 255: SSH 接続を確認してください".into(),
             },
             Ok(s) => Outcome {
                 name: e.name.clone(),

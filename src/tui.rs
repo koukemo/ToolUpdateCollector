@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use unicode_width::UnicodeWidthStr;
 
 use crate::config::{looks_like_sudo, Config, Entry, Runner};
-use crate::privilege;
+use crate::{privilege, ssh};
 
 pub enum Action {
     Run(Option<String>),
@@ -81,13 +81,14 @@ impl Input {
 }
 
 /// WSLで実行 はWindows版にのみ存在する
-const FIELDS: usize = if cfg!(windows) { 8 } else { 6 };
+const FIELDS: usize = if cfg!(windows) { 9 } else { 7 };
 
 struct Form {
     index: Option<usize>,
     name: Input,
     command: Input,
     cwd: Input,
+    ssh: Input,
     interactive: bool,
     run_last: bool,
     requires_root: bool,
@@ -105,6 +106,7 @@ impl Form {
             name: Input::default(),
             command: Input::default(),
             cwd: Input::default(),
+            ssh: Input::default(),
             interactive: false,
             run_last: false,
             requires_root: false,
@@ -121,6 +123,7 @@ impl Form {
             name: Input::new(&e.name),
             command: Input::new(&e.command),
             cwd: Input::new(&e.cwd.as_deref().unwrap_or(Path::new("")).to_string_lossy()),
+            ssh: Input::new(e.ssh.as_deref().unwrap_or("")),
             interactive: e.interactive,
             run_last: e.run_last,
             requires_root: e.requires_root,
@@ -136,19 +139,20 @@ impl Form {
             0 => Some(&mut self.name),
             1 => Some(&mut self.command),
             2 => Some(&mut self.cwd),
-            7 => Some(&mut self.wsl_shell),
+            3 => Some(&mut self.ssh),
+            8 => Some(&mut self.wsl_shell),
             _ => None,
         }
     }
     fn toggle(&mut self) {
         match self.field {
-            3 => self.interactive = !self.interactive,
-            4 => self.run_last = !self.run_last,
-            5 => {
+            4 => self.interactive = !self.interactive,
+            5 => self.run_last = !self.run_last,
+            6 => {
                 self.requires_root = !self.requires_root;
                 self.root_touched = true;
             }
-            6 => self.wsl = !self.wsl,
+            7 => self.wsl = !self.wsl,
             _ => {}
         }
     }
@@ -404,8 +408,22 @@ impl App<'_> {
             form.field = 1;
             return false;
         }
+        let host = form.ssh.text.trim();
+        if !host.is_empty() {
+            let error = if cfg!(windows) && form.wsl {
+                Some("SSH接続先と「WSLで実行」は同時に指定できません".to_string())
+            } else {
+                ssh::validate_host(host).err().map(|e| e.to_string())
+            };
+            if error.is_some() {
+                form.error = error;
+                form.field = 3;
+                return false;
+            }
+        }
         let mut e = Entry::new(form.name.text.trim(), form.command.text.trim());
         e.cwd = (!form.cwd.text.is_empty()).then(|| PathBuf::from(&form.cwd.text));
+        e.ssh = (!host.is_empty()).then(|| host.to_owned());
         e.interactive = form.interactive;
         e.run_last = form.run_last;
         e.requires_root = form.requires_root;
@@ -661,7 +679,7 @@ fn draw_form(f: &mut Frame, form: &Form) {
     let inner = block.inner(area);
     f.render_widget(block, area);
 
-    let rows = Layout::vertical([Constraint::Length(1); 10]).split(inner);
+    let rows = Layout::vertical([Constraint::Length(1); 11]).split(inner);
     let label = |i: usize, s: &str| {
         let st = if form.field == i {
             Style::new().fg(Color::Cyan).bold()
@@ -688,9 +706,15 @@ fn draw_form(f: &mut Frame, form: &Form) {
     text_row(0, rows[0], "名前            ", &form.name);
     text_row(1, rows[1], "コマンド        ", &form.command);
     text_row(2, rows[2], "作業フォルダー  ", &form.cwd);
-
+    text_row(3, rows[3], "SSH接続先       ", &form.ssh);
     if cfg!(windows) {
-        text_row(7, rows[8], "WSLシェル      ", &form.wsl_shell);
+        text_row(8, rows[9], "WSLシェル      ", &form.wsl_shell);
+    }
+
+    if form.ssh.text.is_empty() && form.field != 3 {
+        let [_, hint] =
+            Layout::horizontal([Constraint::Length(17), Constraint::Min(0)]).areas(rows[3]);
+        f.render_widget(Line::from("空欄なら手元で実行 (例: user@host)").dim(), hint);
     }
 
     let check = |i: usize, name: &str, v: bool, note: &str| {
@@ -702,20 +726,20 @@ fn draw_form(f: &mut Frame, form: &Form) {
     };
     f.render_widget(
         check(
-            3,
+            4,
             "対話",
             form.interactive,
             "標準入力を受け付ける (確認プロンプト等)",
         ),
-        rows[4],
-    );
-    f.render_widget(
-        check(4, "最後に実行", form.run_last, "他のコマンドの後に実行"),
         rows[5],
     );
     f.render_widget(
+        check(5, "最後に実行", form.run_last, "他のコマンドの後に実行"),
+        rows[6],
+    );
+    f.render_widget(
         check(
-            5,
+            6,
             if cfg!(windows) {
                 "管理者権限が必要"
             } else {
@@ -728,17 +752,17 @@ fn draw_form(f: &mut Frame, form: &Form) {
                 "sudo を使うコマンド"
             },
         ),
-        rows[6],
+        rows[7],
     );
     if cfg!(windows) {
         f.render_widget(
-            check(6, "WSLで実行", form.wsl, "WSL のシェルで実行"),
-            rows[7],
+            check(7, "WSLで実行", form.wsl, "WSL のシェルで実行"),
+            rows[8],
         );
     }
 
     if let Some(err) = &form.error {
-        f.render_widget(Line::from(err.clone()).fg(Color::Red), rows[9]);
+        f.render_widget(Line::from(err.clone()).fg(Color::Red), rows[10]);
     }
 }
 
