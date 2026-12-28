@@ -1,6 +1,7 @@
 mod config;
 mod privilege;
 mod runner;
+mod ssh;
 mod tui;
 mod update;
 
@@ -16,6 +17,9 @@ use std::path::{Path, PathBuf};
     about = "Tool Update Collector - 登録したコマンドをまとめて実行"
 )]
 struct Cli {
+    /// SSH 接続先の tuc を実行 (例: ホスト別名、user@host)
+    #[arg(long, global = true, value_name = "HOST")]
+    ssh: Option<String>,
     /// 設定ファイルのパス (省略時は既定の場所。環境変数 TUC_CONFIG でも指定可)
     #[arg(long, global = true, value_name = "PATH")]
     config: Option<PathBuf>,
@@ -85,6 +89,9 @@ fn main() {
 
 fn real_main() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(host) = &cli.ssh {
+        return ssh::run(host, &cli);
+    }
     #[cfg(windows)]
     update::cleanup_old_exe();
     let path = match cli.config {

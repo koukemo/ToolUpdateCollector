@@ -71,6 +71,25 @@ tuc config-path  # 設定ファイルの場所
 tuc --config <path> ...  # 設定ファイルを指定 (環境変数 TUC_CONFIG でも可)
 ```
 
+### SSH 接続先で実行する
+
+手元に OpenSSH クライアント（`ssh`）、接続先に `tuc` をインストールします。
+接続先は POSIX 互換のシェルを使う Linux・macOS を想定しています。`ssh auster 'tuc --version'` で、SSH 経由で起動できることを確認してください。
+
+```sh
+tuc --ssh auster                         # 接続先の TUI を開く
+tuc --ssh user@host run                  # 接続先の既定プロファイルを実行
+tuc --ssh auster --profile dev run       # 接続先の dev プロファイルを実行
+tuc --ssh auster --all                   # 接続先の全プロファイルを実行
+tuc --ssh auster list                    # 登録済みコマンドを確認
+tuc --ssh auster config-path             # 接続先の設定ファイルの場所を確認
+tuc --ssh auster --config /tmp/test.toml list
+```
+
+`--ssh` には `~/.ssh/config` のホスト別名も指定できます。ポートや鍵は SSH の設定を使います。
+設定ファイル、`--config`、`--cwd` はすべて接続先のパスです。`add` は接続先に登録し、`update` は接続先の `tuc` を更新します。
+端末から TUI や `run` を起動すると SSH の仮想端末を使い、接続先で sudo のパスワード入力や対話操作ができます。
+
 ### TUIのキー操作
 
 | キー | 操作 |
