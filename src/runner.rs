@@ -83,11 +83,11 @@ pub fn run_all(entries: &[Entry]) -> Result<Vec<Outcome>> {
                 success: true,
                 detail: "OK".into(),
             },
-            // 255 は ssh 自体のエラー (接続先のコマンドが返した可能性もある)
+            // 255 は ssh 自体のエラーか、接続先のコマンドがシグナル (Ctrl+C など) で終了したとき
             Ok(s) if e.ssh.is_some() && s.code() == Some(255) => Outcome {
                 name: e.name.clone(),
                 success: false,
-                detail: "終了コード 255: SSH 接続を確認してください".into(),
+                detail: "終了コード 255: SSH 接続の失敗、または接続先での中断".into(),
             },
             Ok(s) => Outcome {
                 name: e.name.clone(),
