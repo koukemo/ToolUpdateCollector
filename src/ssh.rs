@@ -84,18 +84,23 @@ fn config_line(line: &str) -> (&str, Vec<String>) {
 }
 
 /// 接続先で登録コマンドを実行するスクリプト ($1: 作業フォルダー、$2: コマンド)。
-/// brew や nvm の PATH は ~/.bashrc の対話用の部分にあることが多いため、対話ログインシェルで環境を
-/// 読み込む。コマンド本体は対話用の別名 (rm -i など) が効かないよう、通常のシェルに切り替えて実行する。
-/// 読み込み中の標準エラーは捨てる (端末がないときのジョブ制御の警告を出さないため)。
-/// 値を環境変数で渡すのは、引数の参照方法がシェルによって違うため。
+/// brew や nvm の PATH は ~/.bashrc の対話用の部分にあることが多いため、対話ログインシェルで設定を
+/// 読み込み、環境変数だけを受け取る。コマンド本体は、対話用の別名 (rm -i など) が効かないよう
+/// 通常のシェルで実行する。目印より前は設定ファイル自身の出力なので捨てる。
+/// 目印がなければ (設定ファイルが別のシェルに切り替えるなど)、ログインシェルで実行する。
+/// macOS の bash 3.2 は対話起動時に 3 番以降のファイル記述子を閉じるため、受け渡しには使えない。
 const ENTRY_SCRIPT: &str = r#"case "$1" in
 "") ;;
 "~") cd ;;
 "~/"*) cd -- "$HOME/${1#"~/"}" ;;
 *) cd -- "$1" ;;
 esac || exit 1
-export TUC_SHELL="${SHELL:-/bin/sh}" TUC_COMMAND="$2"
-exec "$TUC_SHELL" -lic 'exec "$TUC_SHELL" -c "$TUC_COMMAND" 2>&3 3>&-' 3>&2 2>/dev/null"#;
+shell=${SHELL:-/bin/sh}
+vars=$("$shell" -lic 'exec /bin/sh -c "echo __TUC_ENV__; export -p"' 2>/dev/null)
+case "$vars" in
+*__TUC_ENV__*) eval "${vars#*__TUC_ENV__}"; exec "$shell" -c "$2" ;;
+*) exec "$shell" -lc "$2" ;;
+esac"#;
 
 /// 登録コマンドが端末からの入力を必要とするか (接続先の sudo のパスワード入力を含む)
 pub fn needs_input(e: &Entry) -> bool {
@@ -278,7 +283,7 @@ mod tests {
         std::fs::write(
             home.join(".bashrc"),
             "case $- in *i*) ;; *) return ;; esac\n\
-             export TUC_TEST=loaded\nalias printf='echo alias'\n",
+             echo banner\nexport TUC_TEST=\"it's\n\\$HOME\"\nalias printf='echo alias'\n",
         )
         .unwrap();
         let e = Entry::new("", "printf '%s' \"$TUC_TEST\"; echo problem >&2; exit 3");
@@ -288,8 +293,27 @@ mod tests {
             .unwrap();
         std::fs::remove_dir_all(&home).unwrap();
         assert_eq!(output.status.code(), Some(3));
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), "loaded");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "it's\n$HOME");
         assert_eq!(String::from_utf8(output.stderr).unwrap(), "problem\n");
+    }
+
+    #[test]
+    fn entry_still_runs_when_the_interactive_shell_exits_early() {
+        let home = std::env::temp_dir().join(format!("tuc-ssh-exit-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            home.join(".bash_profile"),
+            "export TUC_TEST=login\ncase $- in *i*) exit 0 ;; esac\n",
+        )
+        .unwrap();
+        let e = Entry::new("", "printf '%s' \"$TUC_TEST\"; exit 3");
+        let output = script_command(&e, "/bin/bash")
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(output.stdout, b"login");
     }
 
     #[test]
