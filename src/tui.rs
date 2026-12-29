@@ -83,6 +83,11 @@ impl Input {
 /// WSLで実行 はWindows版にのみ存在する
 const FIELDS: usize = if cfg!(windows) { 9 } else { 7 };
 
+struct HostPicker {
+    hosts: Vec<String>,
+    state: ListState,
+}
+
 struct Form {
     index: Option<usize>,
     name: Input,
@@ -96,6 +101,8 @@ struct Form {
     wsl_shell: Input,
     root_touched: bool,
     field: usize,
+    /// ~/.ssh/config から接続先を選ぶ一覧 (開いているときだけ)
+    hosts: Option<HostPicker>,
     error: Option<String>,
 }
 
@@ -114,6 +121,7 @@ impl Form {
             wsl_shell: Input::default(),
             root_touched: false,
             field: 0,
+            hosts: None,
             error: None,
         }
     }
@@ -131,6 +139,7 @@ impl Form {
             wsl_shell: Input::new(e.wsl_shell.as_deref().unwrap_or("")),
             root_touched: true,
             field: 0,
+            hosts: None,
             error: None,
         }
     }
@@ -143,6 +152,37 @@ impl Form {
             8 => Some(&mut self.wsl_shell),
             _ => None,
         }
+    }
+    fn open_hosts(&mut self) {
+        let hosts = ssh::config_hosts();
+        if hosts.is_empty() {
+            self.error =
+                Some("~/.ssh/config に候補がありません。ホスト名を入力してください".into());
+            return;
+        }
+        let current = hosts.iter().position(|h| h == self.ssh.text.trim());
+        self.hosts = Some(HostPicker {
+            hosts,
+            state: ListState::default().with_selected(Some(current.unwrap_or(0))),
+        });
+    }
+    fn handle_hosts(&mut self, mut picker: HostPicker, key: KeyEvent) {
+        match key.code {
+            KeyCode::Esc => return,
+            KeyCode::Enter => {
+                if let Some(host) = picker.state.selected().and_then(|i| picker.hosts.get(i)) {
+                    self.ssh = Input::new(host);
+                }
+                return;
+            }
+            KeyCode::Up | KeyCode::Char('k') => picker.state.select_previous(),
+            KeyCode::Down | KeyCode::Char('j') => {
+                let next = picker.state.selected().map_or(0, |i| i + 1);
+                picker.state.select(Some(next.min(picker.hosts.len() - 1)));
+            }
+            _ => {}
+        }
+        self.hosts = Some(picker);
     }
     fn toggle(&mut self) {
         match self.field {
@@ -160,7 +200,7 @@ impl Form {
 
 enum Mode {
     Normal,
-    Edit(Form),
+    Edit(Box<Form>),
     ConfirmDelete,
     NewProfile(Input),
 }
@@ -333,7 +373,7 @@ impl App<'_> {
                 Focus::Cancel => return Some(Action::Quit),
                 Focus::List => {
                     if let Some(i) = self.selected() {
-                        self.mode = Mode::Edit(Form::edit(i, &self.entries()[i]));
+                        self.mode = Mode::Edit(Box::new(Form::edit(i, &self.entries()[i])));
                     }
                 }
             },
@@ -356,10 +396,10 @@ impl App<'_> {
                     self.save();
                 }
             }
-            KeyCode::Char('a') => self.mode = Mode::Edit(Form::new()),
+            KeyCode::Char('a') => self.mode = Mode::Edit(Box::new(Form::new())),
             KeyCode::Char('e') => {
                 if let Some(i) = self.selected() {
-                    self.mode = Mode::Edit(Form::edit(i, &self.entries()[i]));
+                    self.mode = Mode::Edit(Box::new(Form::edit(i, &self.entries()[i])));
                 }
             }
             KeyCode::Char('d') | KeyCode::Delete if self.selected().is_some() => {
@@ -383,7 +423,14 @@ impl App<'_> {
 
     /// 戻り値: フォームを閉じるなら true
     fn handle_form(&mut self, form: &mut Form, key: KeyEvent) -> bool {
+        form.error = None;
+        if let Some(picker) = form.hosts.take() {
+            form.handle_hosts(picker, key);
+            return false;
+        }
         match key.code {
+            // ホスト名に空白は使えないので、接続先の欄では Space で候補を開く
+            KeyCode::Char(' ') if form.field == 3 => form.open_hosts(),
             KeyCode::Esc => return true,
             KeyCode::Enter => return self.submit(form),
             KeyCode::Tab | KeyCode::Down => form.field = (form.field + 1) % FIELDS,
@@ -537,7 +584,7 @@ impl App<'_> {
 
         self.draw_buttons(f, buttons);
 
-        match &self.mode {
+        match &mut self.mode {
             Mode::Edit(form) => draw_form(f, form),
             Mode::NewProfile(input) => {
                 let area = centered(f.area(), 70, 3);
@@ -663,7 +710,7 @@ impl App<'_> {
     }
 }
 
-fn draw_form(f: &mut Frame, form: &Form) {
+fn draw_form(f: &mut Frame, form: &mut Form) {
     let area = centered(f.area(), 70, 14);
     f.render_widget(Clear, area);
     let title = if form.index.is_some() {
@@ -675,7 +722,11 @@ fn draw_form(f: &mut Frame, form: &Form) {
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(Color::Cyan))
         .title(title)
-        .title_bottom(" Tab/↑↓:項目移動  Space:切替  Enter:保存  Esc:キャンセル ");
+        .title_bottom(if form.field == 3 {
+            " Space:~/.ssh/config から選択  Tab/↑↓:項目移動  Enter:保存 "
+        } else {
+            " Tab/↑↓:項目移動  Space:切替  Enter:保存  Esc:キャンセル "
+        });
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -763,6 +814,24 @@ fn draw_form(f: &mut Frame, form: &Form) {
 
     if let Some(err) = &form.error {
         f.render_widget(Line::from(err.clone()).fg(Color::Red), rows[10]);
+    }
+
+    if let Some(picker) = &mut form.hosts {
+        let height = (picker.hosts.len() as u16).saturating_add(2).min(12);
+        // フォームと同じ幅にし、枠が下の全角文字を分断しないようにする
+        let area = centered(f.area(), 70, height);
+        f.render_widget(Clear, area);
+        let list = List::new(picker.hosts.iter().map(String::as_str))
+            .block(
+                Block::bordered()
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::new().fg(Color::Cyan))
+                    .title(" SSH接続先を選択 ")
+                    .title_bottom(" ↑↓:選択  Enter:決定  Esc:戻る "),
+            )
+            .highlight_style(Style::new().bg(Color::Rgb(40, 50, 70)))
+            .highlight_symbol("▶ ");
+        f.render_stateful_widget(list, area, &mut picker.state);
     }
 }
 

@@ -2,7 +2,7 @@ use crate::config::Entry;
 use crate::{Cli, Cmd};
 use anyhow::{ensure, Context, Result};
 use std::io::{self, IsTerminal};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub fn validate_host(host: &str) -> Result<()> {
@@ -11,6 +11,76 @@ pub fn validate_host(host: &str) -> Result<()> {
         "SSH 接続先にはホスト名、別名、または user@host を指定してください"
     );
     Ok(())
+}
+
+/// ~/.ssh/config (Include 先を含む) の Host に書かれた名前を、記載順に重複なく返す。
+/// `*` などのパターンと除外 (`!`) は接続先にならないので除く。
+pub fn config_hosts() -> Vec<String> {
+    // sudo tuc で起動されたときも、接続に使う元ユーザーの設定を読む
+    let Some(home) = crate::privilege::sudo_user_home().or_else(dirs::home_dir) else {
+        return Vec::new();
+    };
+    let mut hosts = Vec::new();
+    collect_hosts(&home.join(".ssh/config"), &home, 0, &mut hosts);
+    hosts
+}
+
+fn collect_hosts(path: &Path, home: &Path, depth: usize, hosts: &mut Vec<String>) {
+    // OpenSSH と同じく Include の深さを制限し、循環でも止まるようにする
+    if depth > 16 {
+        return;
+    }
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let (keyword, args) = config_line(line);
+        if keyword.eq_ignore_ascii_case("host") {
+            for host in args {
+                if !host.contains(['*', '?', '!'])
+                    && validate_host(&host).is_ok()
+                    && !hosts.contains(&host)
+                {
+                    hosts.push(host);
+                }
+            }
+        } else if keyword.eq_ignore_ascii_case("include") {
+            for pattern in args {
+                let pattern: PathBuf = match pattern.strip_prefix("~/") {
+                    Some(rest) => home.join(rest),
+                    // 相対パスは ~/.ssh が基準 (絶対パスなら join で置き換わる)
+                    None => home.join(".ssh").join(pattern),
+                };
+                let Ok(files) = glob::glob(&pattern.to_string_lossy()) else {
+                    continue;
+                };
+                for file in files.flatten() {
+                    collect_hosts(&file, home, depth + 1, hosts);
+                }
+            }
+        }
+    }
+}
+
+/// ssh_config の1行をキーワードと引数に分ける (`Host a b`、`Host=a`、引用符、行末コメント)
+fn config_line(line: &str) -> (&str, Vec<String>) {
+    let line = line.trim();
+    let end = line
+        .find(|c: char| c.is_whitespace() || c == '=')
+        .unwrap_or(line.len());
+    let (keyword, rest) = line.split_at(end);
+    let rest = rest.trim_start();
+    let mut rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
+    let mut args = Vec::new();
+    while !rest.is_empty() && !rest.starts_with('#') {
+        let (arg, next) = match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+            None => rest.split_once(char::is_whitespace).unwrap_or((rest, "")),
+        };
+        args.push(arg.to_owned());
+        rest = next.trim_start();
+    }
+    (keyword, args)
 }
 
 /// 接続先で登録コマンドを実行するスクリプト ($1: 作業フォルダー、$2: コマンド)。
@@ -200,6 +270,24 @@ mod tests {
         let output = run_entry("printf ran", "~/.tuc-missing-directory");
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
+    }
+
+    #[test]
+    fn lists_config_hosts_including_included_files() {
+        let home = std::env::temp_dir().join(format!("tuc-ssh-hosts-{}", std::process::id()));
+        std::fs::create_dir_all(home.join(".ssh/conf.d")).unwrap();
+        std::fs::write(
+            home.join(".ssh/config"),
+            "# Host commented\nInclude conf.d/*.conf\nInclude ~/.ssh/config\n\
+             Host * !secret web-?\n  HostName ignored\n\
+             host=alpha\nHOST beta \"gamma\" alpha # note\nMatch host delta\n",
+        )
+        .unwrap();
+        std::fs::write(home.join(".ssh/conf.d/a.conf"), "Host included\n").unwrap();
+        let mut hosts = Vec::new();
+        collect_hosts(&home.join(".ssh/config"), &home, 0, &mut hosts);
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(hosts, ["included", "alpha", "beta", "gamma"]);
     }
 
     #[test]
