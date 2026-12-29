@@ -84,14 +84,18 @@ fn config_line(line: &str) -> (&str, Vec<String>) {
 }
 
 /// 接続先で登録コマンドを実行するスクリプト ($1: 作業フォルダー、$2: コマンド)。
-/// brew などに PATH が通るよう、接続先のログインシェルで実行する。
+/// brew や nvm の PATH は ~/.bashrc の対話用の部分にあることが多いため、対話ログインシェルで環境を
+/// 読み込む。コマンド本体は対話用の別名 (rm -i など) が効かないよう、通常のシェルに切り替えて実行する。
+/// 読み込み中の標準エラーは捨てる (端末がないときのジョブ制御の警告を出さないため)。
+/// 値を環境変数で渡すのは、引数の参照方法がシェルによって違うため。
 const ENTRY_SCRIPT: &str = r#"case "$1" in
 "") ;;
 "~") cd ;;
 "~/"*) cd -- "$HOME/${1#"~/"}" ;;
 *) cd -- "$1" ;;
 esac || exit 1
-exec "${SHELL:-/bin/sh}" -lc "$2""#;
+export TUC_SHELL="${SHELL:-/bin/sh}" TUC_COMMAND="$2"
+exec "$TUC_SHELL" -lic 'exec "$TUC_SHELL" -c "$TUC_COMMAND" 2>&3 3>&-' 3>&2 2>/dev/null"#;
 
 /// 登録コマンドが端末からの入力を必要とするか (接続先の sudo のパスワード入力を含む)
 pub fn needs_input(e: &Entry) -> bool {
@@ -247,11 +251,45 @@ mod tests {
     fn run_entry(command: &str, cwd: &str) -> std::process::Output {
         let mut e = Entry::new("", command);
         e.cwd = Some(cwd.into());
-        Command::new("sh")
-            .args(["-c", &entry_script(&e).unwrap()])
-            .env("SHELL", "/bin/sh")
+        script_command(&e, "/bin/sh").output().unwrap()
+    }
+
+    fn script_command(e: &Entry, shell: &str) -> Command {
+        use std::os::unix::process::CommandExt;
+        let mut c = Command::new("sh");
+        c.args(["-c", &entry_script(e).unwrap()])
+            .env("SHELL", shell)
+            .stdin(std::process::Stdio::null());
+        // 対話シェルがテストを実行した端末を操作しないよう、端末から切り離す
+        unsafe {
+            c.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        c
+    }
+
+    #[test]
+    fn entry_uses_the_interactive_environment_without_aliases_or_warnings() {
+        let home = std::env::temp_dir().join(format!("tuc-ssh-env-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join(".bash_profile"), ". ~/.bashrc\n").unwrap();
+        std::fs::write(
+            home.join(".bashrc"),
+            "case $- in *i*) ;; *) return ;; esac\n\
+             export TUC_TEST=loaded\nalias printf='echo alias'\n",
+        )
+        .unwrap();
+        let e = Entry::new("", "printf '%s' \"$TUC_TEST\"; echo problem >&2; exit 3");
+        let output = script_command(&e, "/bin/bash")
+            .env("HOME", &home)
             .output()
-            .unwrap()
+            .unwrap();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), "loaded");
+        assert_eq!(String::from_utf8(output.stderr).unwrap(), "problem\n");
     }
 
     #[test]
