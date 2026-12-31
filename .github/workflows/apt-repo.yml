@@ -1,0 +1,73 @@
+name: apt-repo
+
+# Release の .deb から署名つきの apt リポジトリを作り、GitHub Pages に公開する。
+# release.yml の最後に呼ばれる。公開済みの版を載せ直すときは手動で実行する。
+on:
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "載せるリリースのタグ (例: v0.2.6、空欄は最新のリリース)"
+        required: false
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download .deb from the release
+        run: |
+          tag="${TAG:-$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)}"
+          echo "対象のリリース: $tag"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir debs
+          ls -l debs
+      - name: Import signing key
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          if [ -z "$APT_GPG_PRIVATE_KEY" ]; then
+            echo "::error::Secret APT_GPG_PRIVATE_KEY が登録されていません"
+            exit 1
+          fi
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" |
+            gpg --batch --pinentry-mode loopback --passphrase "$APT_GPG_PASSPHRASE" --import
+          fpr=$(gpg --list-secret-keys --with-colons | awk -F: '$1=="fpr"{print $10; exit}')
+          echo "APT_KEY_ID=$fpr" >> "$GITHUB_ENV"
+      - name: Build apt repository
+        env:
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: bash .github/scripts/build-apt-repo.sh debs site
+      - name: Verify signature
+        run: |
+          gpgv --keyring "$PWD/site/tuc-archive-keyring.gpg" site/dists/stable/InRelease
+          gpgv --keyring "$PWD/site/tuc-archive-keyring.gpg" site/dists/stable/Release.gpg site/dists/stable/Release
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

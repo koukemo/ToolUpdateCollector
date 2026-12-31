@@ -8,6 +8,19 @@
 
 ### Linux（Debian / Ubuntu）
 
+**apt リポジトリ（おすすめ）**: 一度登録すれば、`sudo apt upgrade` で他のパッケージと一緒に更新される。amd64 と arm64（Debian 12 以降）に対応。
+
+```sh
+sudo curl -fsSLo /usr/share/keyrings/tuc-archive-keyring.gpg https://koukemo.github.io/ToolUpdateCollector/tuc-archive-keyring.gpg
+sudo curl -fsSLo /etc/apt/sources.list.d/tuc.sources https://koukemo.github.io/ToolUpdateCollector/tuc.sources
+sudo apt update
+sudo apt install tuc
+```
+
+リポジトリは GitHub Pages に置いていて、パッケージの一覧に GPG で署名している。署名鍵の指紋は [リポジトリのページ](https://koukemo.github.io/ToolUpdateCollector/) で確認できる。
+
+**.deb を直接入れる**: Releases から取得してインストールする。
+
 ```sh
 sudo apt install ./tuc_<version>-1_amd64.deb   # x86_64
 sudo apt install ./tuc_<version>-1_arm64.deb   # Raspberry Pi などの arm64（Debian 12 以降）
